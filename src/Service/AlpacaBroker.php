@@ -16,6 +16,7 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
@@ -207,7 +208,7 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         ?string $url = null
     ): array {
         if (! $this->isConfigured()) {
-            throw new BrokerException('Alpaca is not configured: a key id and its secret are needed.');
+            throw new BrokerNotConfiguredException('Alpaca is not configured: a key id and its secret are needed.');
         }
         try {
             $response = $this->httpClient->request('GET', rtrim($url ?? $this->url, '/').$path, [
