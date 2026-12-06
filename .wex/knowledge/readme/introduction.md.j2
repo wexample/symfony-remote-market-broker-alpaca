@@ -1,0 +1,1 @@
+`symfony-remote-market-broker-alpaca` is Alpaca for `symfony-remote-market-broker`: an account read on its trading API with its key — its worth now and day after day, its positions, its fills —, and a remote of `symfony-remote`.

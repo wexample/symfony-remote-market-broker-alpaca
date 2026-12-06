@@ -1,0 +1,12 @@
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+        public: false
+
+    Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker:
+        arguments:
+            $httpClient: '@?http_client'
+            $url: '%wexample_symfony_remote_market_broker_alpaca.url%'
+            $apiKey: '%wexample_symfony_remote_market_broker_alpaca.api_key%'
+            $apiSecret: '%wexample_symfony_remote_market_broker_alpaca.api_secret%'

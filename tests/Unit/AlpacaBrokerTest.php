@@ -1,0 +1,105 @@
+<?php
+
+namespace Wexample\SymfonyRemoteMarketBrokerAlpaca\Tests\Unit;
+
+use DateTimeImmutable;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
+use Wexample\PhpRemote\Enum\RemoteState;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
+use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
+
+class AlpacaBrokerTest extends TestCase
+{
+    /** @var list<array{url: string, headers: list<string>}> */
+    private array $requests = [];
+
+    public function testTheBalanceIsTheAccountsEquityItsCashAvailable(): void
+    {
+        $balance = $this->broker([['equity' => '98866.22', 'cash' => '98000.5', 'currency' => 'USD', 'status' => 'ACTIVE']])->readBalance();
+
+        $this->assertSame(['98866.22', '98000.5', 'USD'], [$balance->equity, $balance->available, $balance->currencyCode]);
+        $this->assertSame('https://paper-api.alpaca.markets/v2/account', $this->requests[0]['url']);
+        $this->assertContains('APCA-API-KEY-ID: key', $this->requests[0]['headers']);
+        $this->assertContains('APCA-API-SECRET-KEY: secret', $this->requests[0]['headers']);
+    }
+
+    public function testTheHistoryLeavesOutTheDaysWithoutEquity(): void
+    {
+        $history = [...$this->broker([[
+            'timestamp' => [1764547200, 1764633600, 1764720000],
+            'equity' => [null, 100000, 98866.22],
+        ]])->readBalanceHistory(new DateTimeImmutable('2025-12-01'))];
+
+        $this->assertSame([['2025-12-02', '100000'], ['2025-12-03', '98866.22']], array_map(
+            static fn (AccountBalance $point): array => [$point->readAt->format('Y-m-d'), $point->equity],
+            $history,
+        ));
+        $this->assertStringContainsString('start=2025-12-01T00:00:00Z', $this->requests[0]['url']);
+        $this->assertStringContainsString('&end=', $this->requests[0]['url']);
+    }
+
+    public function testAShortPositionIsReadAboveZero(): void
+    {
+        $positions = [...$this->broker([[
+            ['symbol' => 'SPY', 'side' => 'short', 'qty' => '-3', 'avg_entry_price' => '600.1', 'current_price' => '598', 'unrealized_pl' => '6.3'],
+        ]])->readPositions()];
+
+        $this->assertSame(['SPY', PositionSide::Short, '3', '598'], [$positions[0]->symbol, $positions[0]->side, $positions[0]->quantity, $positions[0]->markPrice]);
+    }
+
+    public function testFillsAreReadPageAfterPageAShortSaleASell(): void
+    {
+        $fill = static fn (int $index, string $side): array => [
+            'id' => 'a'.$index, 'symbol' => 'SPY', 'side' => $side, 'qty' => '1', 'price' => '600',
+            'transaction_time' => '2025-12-02T15:00:00.123Z', 'order_id' => 'o'.$index,
+        ];
+
+        $fills = [...$this->broker([
+            array_map(static fn (int $index): array => $fill($index, 'buy'), range(1, 100)),
+            [$fill(101, 'sell_short')],
+        ])->readFills(new DateTimeImmutable('2025-12-01'))];
+
+        $this->assertCount(101, $fills);
+        $this->assertSame([FillSide::Sell, '0', 'USD'], [end($fills)->side, end($fills)->fee, end($fills)->feeCurrencyCode]);
+        $this->assertStringContainsString('page_token=a100', $this->requests[1]['url']);
+    }
+
+    public function testABlockedAccountIsDownAPaperOneSaidSo(): void
+    {
+        $this->assertSame(RemoteState::Down, $this->broker([['status' => 'ACTIVE', 'account_blocked' => true]])->checkStatus()->state);
+        $status = $this->broker([['status' => 'ACTIVE', 'account_blocked' => false]])->checkStatus();
+        $this->assertSame([RemoteState::Up, 'A paper account.'], [$status->state, $status->message]);
+    }
+
+    public function testARefusedKeyIsABrokerException(): void
+    {
+        $this->expectException(BrokerException::class);
+        $this->expectExceptionMessage('HTTP 401');
+        $this->broker([new MockResponse('{"message":"unauthorized."}', ['http_code' => 401])])->readBalance();
+    }
+
+    public function testWithoutItsKeyItReadsUnconfigured(): void
+    {
+        $this->assertSame(RemoteState::Unconfigured, (new AlpacaBroker(new MockHttpClient([]), AlpacaBroker::DEFAULT_URL, '', ''))->checkStatus()->state);
+    }
+
+    /**
+     * @param list<mixed> $answers each a body to send as JSON, or a MockResponse
+     */
+    private function broker(array $answers): AlpacaBroker
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$answers): MockResponse {
+            $this->requests[] = ['url' => $url, 'headers' => $options['headers'] ?? []];
+            $answer = array_shift($answers);
+
+            return $answer instanceof MockResponse ? $answer : new MockResponse(json_encode($answer));
+        });
+
+        return new AlpacaBroker($client, 'https://paper-api.alpaca.markets', 'key', 'secret');
+    }
+}

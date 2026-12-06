@@ -1,0 +1,211 @@
+<?php
+
+namespace Wexample\SymfonyRemoteMarketBrokerAlpaca\Service;
+
+use DateTimeImmutable;
+use DateTimeInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Wexample\PhpRemote\Class\RemoteStatus;
+use Wexample\PhpRemote\Interface\RemoteInterface;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
+use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
+
+/**
+ * An Alpaca account, read on its trading API with the account's key.
+ *
+ * Its worth is Alpaca's `equity` — cash and positions at their last price —,
+ * in the account's currency; Alpaca keeps it day after day (`portfolio
+ * history`). Its fills are its `FILL` activities: Alpaca charges no
+ * commission on them, the regulators' fees come as activities of their own.
+ *
+ * A paper account and a live one have keys of their own, each answering on
+ * its address only: `paper-api.alpaca.markets`, `api.alpaca.markets`.
+ */
+class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, RemoteInterface
+{
+    public const string DEFAULT_URL = 'https://api.alpaca.markets';
+
+    /** The activities a page holds at most. */
+    private const int FILLS_PAGE = 100;
+
+    public function __construct(
+        private readonly ?HttpClientInterface $httpClient = null,
+        private readonly string $url = self::DEFAULT_URL,
+        private readonly ?string $apiKey = null,
+        private readonly ?string $apiSecret = null,
+    ) {
+    }
+
+    public function getName(): string
+    {
+        return 'alpaca';
+    }
+
+    public function getKey(): string
+    {
+        return 'market_broker_alpaca';
+    }
+
+    public function getLabel(): string
+    {
+        return 'Alpaca account';
+    }
+
+    public function checkStatus(): RemoteStatus
+    {
+        if (! $this->isConfigured()) {
+            return RemoteStatus::unconfigured('No Alpaca key id or secret.');
+        }
+        $account = $this->get('/v2/account');
+
+        return match (true) {
+            true === ($account['account_blocked'] ?? false) => RemoteStatus::down('Alpaca blocked the account.'),
+            'ACTIVE' !== ($account['status'] ?? null) => RemoteStatus::down(sprintf('The account is %s.', $account['status'] ?? 'unknown')),
+            default => RemoteStatus::up(str_contains($this->url, 'paper') ? 'A paper account.' : null),
+        };
+    }
+
+    public function readBalance(): AccountBalance
+    {
+        $account = $this->get('/v2/account');
+
+        return new AccountBalance(
+            (string) $account['equity'],
+            $account['currency'] ?? 'USD',
+            isset($account['cash']) ? (string) $account['cash'] : null,
+            new DateTimeImmutable(),
+            $account,
+        );
+    }
+
+    public function readBalanceHistory(DateTimeInterface $from): iterable
+    {
+        $utc = new \DateTimeZone('UTC');
+        // Without its end, Alpaca stops a month after the start.
+        $history = $this->get('/v2/account/portfolio/history', [
+            'start' => DateTimeImmutable::createFromInterface($from)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+            'end' => (new DateTimeImmutable('now', $utc))->format('Y-m-d\TH:i:s\Z'),
+            'timeframe' => '1D',
+        ]);
+        $points = [];
+        foreach ($history['timestamp'] ?? [] as $index => $seconds) {
+            // A day before the account held anything has no equity.
+            $equity = $history['equity'][$index] ?? null;
+            if (null !== $equity) {
+                $points[] = new AccountBalance(self::text($equity), 'USD', null, new DateTimeImmutable('@'.$seconds));
+            }
+        }
+
+        return $points;
+    }
+
+    public function readPositions(): iterable
+    {
+        $positions = [];
+        foreach ($this->get('/v2/positions') as $position) {
+            $positions[] = new AccountPosition(
+                $position['symbol'],
+                'short' === $position['side'] ? PositionSide::Short : PositionSide::Long,
+                ltrim((string) $position['qty'], '-'),
+                'USD',
+                isset($position['avg_entry_price']) ? (string) $position['avg_entry_price'] : null,
+                isset($position['current_price']) ? (string) $position['current_price'] : null,
+                isset($position['unrealized_pl']) ? (string) $position['unrealized_pl'] : null,
+                null,
+                $position,
+            );
+        }
+
+        return $positions;
+    }
+
+    public function readFills(
+        DateTimeInterface $from,
+        ?DateTimeInterface $to = null
+    ): iterable {
+        $utc = new \DateTimeZone('UTC');
+        $query = array_filter([
+            'direction' => 'asc',
+            'page_size' => self::FILLS_PAGE,
+            'after' => DateTimeImmutable::createFromInterface($from)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+            'until' => null === $to ? null : DateTimeImmutable::createFromInterface($to)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+        ]);
+        $fills = [];
+        do {
+            $page = $this->get('/v2/account/activities/FILL', $query);
+            foreach ($page as $fill) {
+                $fills[] = new AccountFill(
+                    $fill['id'],
+                    $fill['symbol'],
+                    'buy' === $fill['side'] ? FillSide::Buy : FillSide::Sell,
+                    (string) $fill['qty'],
+                    (string) $fill['price'],
+                    '0',
+                    'USD',
+                    new DateTimeImmutable($fill['transaction_time']),
+                    $fill['order_id'] ?? null,
+                    null,
+                    $fill,
+                );
+            }
+            // The next page follows the last activity read.
+            $query['page_token'] = end($page)['id'] ?? null;
+        } while (self::FILLS_PAGE === count($page));
+
+        return $fills;
+    }
+
+    /**
+     * @param array<string, scalar> $query
+     *
+     * @return array<mixed>
+     *
+     * @throws BrokerException unconfigured, out of reach, or refused
+     */
+    private function get(
+        string $path,
+        array $query = []
+    ): array {
+        if (! $this->isConfigured()) {
+            throw new BrokerException('Alpaca is not configured: a key id and its secret are needed.');
+        }
+        try {
+            $response = $this->httpClient->request('GET', rtrim($this->url, '/').$path, [
+                'query' => $query,
+                'headers' => ['APCA-API-KEY-ID' => $this->apiKey, 'APCA-API-SECRET-KEY' => $this->apiSecret],
+            ]);
+            if (200 !== $response->getStatusCode()) {
+                throw new BrokerException(sprintf('Alpaca refused %s: HTTP %d %s', $path, $response->getStatusCode(), $response->getContent(false)));
+            }
+
+            return $response->toArray();
+        } catch (ExceptionInterface $exception) {
+            throw new BrokerException('Alpaca is out of reach: '.$exception->getMessage(), 0, $exception);
+        }
+    }
+
+    private function isConfigured(): bool
+    {
+        return null !== $this->httpClient && '' !== (string) $this->apiKey && '' !== (string) $this->apiSecret;
+    }
+
+    /** A number Alpaca sends in JSON, as decimal text: without the exponent a float may be printed with. */
+    private static function text(int|float|string $value): string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+        $text = rtrim(rtrim(number_format((float) $value, 8, '.', ''), '0'), '.');
+
+        return '' === $text || '-0' === $text ? '0' : $text;
+    }
+}
