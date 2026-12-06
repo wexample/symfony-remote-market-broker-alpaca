@@ -7,6 +7,8 @@ wexample_symfony_remote_market_broker_alpaca:
     api_secret: '%env(ALPACA_SECRET)%'
 ```
 
+Without configuration, every value comes from the environment: `url` from `ALPACA_API_URL` too, else its default.
+
 The key defaults to the `ALPACA_KEY` and `ALPACA_SECRET` environment variables. Missing, the broker's status reads Unconfigured and every reading throws `BrokerException`.
 
 A paper account and a live one have keys of their own, each answering on its address only: a paper key gets `401` on `api.alpaca.markets`.
