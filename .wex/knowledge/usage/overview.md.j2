@@ -23,3 +23,10 @@ A paper account and a live one have keys of their own, each answering on its add
 - `readFills($from, $to)`: its `FILL` activities, oldest first, page after page; their fee is `0` — Alpaca charges no commission, the regulators' fees come as activities of their own.
 
 `checkStatus()` reads the account: down when Alpaca blocked it or it is not active, up and said so for a paper account.
+
+## Fees, prices, paper
+
+- `readFees($kind)`: Alpaca's published fees, its API not saying them — no commission on shares (`MarketKind::Stock`), 0.15 % maker and 0.25 % taker on cryptos (`MarketKind::Spot`, first tier).
+- `readPrice($symbol)`: the last trade on the market data API (`data.alpaca.markets`), with the same key — a share's (`SPY`) on the IEX feed, a crypto's (`BTC/USD`) on Alpaca's own.
+
+Both readable, the account has its paper twin `alpaca_paper` (`PaperBrokerFactory`) — a simulation of this package's, apart from Alpaca's own paper account.

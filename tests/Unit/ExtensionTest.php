@@ -9,15 +9,33 @@ use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
 
 class ExtensionTest extends TestCase
 {
+    private const array VARIABLES = ['ALPACA_API_URL', 'ALPACA_KEY'];
+
+    /** @var array<string, string|false> what the machine holds, given back after the test */
+    private array $held = [];
+
+    protected function setUp(): void
+    {
+        // The machine's own variables must neither answer nor be shown by a failing test.
+        foreach (self::VARIABLES as $name) {
+            $this->held[$name] = getenv($name);
+            putenv($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+        }
+    }
+
     protected function tearDown(): void
     {
-        unset($_SERVER['ALPACA_API_URL'], $_SERVER['ALPACA_KEY']);
+        foreach (self::VARIABLES as $name) {
+            unset($_ENV[$name], $_SERVER[$name]);
+            false === $this->held[$name] ? putenv($name) : putenv($name.'='.$this->held[$name]);
+        }
     }
 
     public function testTheAddressAndTheKeyComeFromTheEnvironment(): void
     {
-        $_SERVER['ALPACA_API_URL'] = 'https://paper-api.alpaca.markets';
-        $_SERVER['ALPACA_KEY'] = 'from-env';
+        $_ENV['ALPACA_API_URL'] = 'https://paper-api.alpaca.markets';
+        $_ENV['ALPACA_KEY'] = 'from-env';
 
         $broker = $this->built();
 

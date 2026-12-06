@@ -11,13 +11,17 @@ use Wexample\PhpRemote\Interface\RemoteInterface;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
+use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
 
 /**
  * An Alpaca account, read on its trading API with the account's key.
@@ -27,12 +31,19 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
  * history`). Its fills are its `FILL` activities: Alpaca charges no
  * commission on them, the regulators' fees come as activities of their own.
  *
+ * Its fees are Alpaca's published ones — its API does not say them —: no
+ * commission on shares, a first-tier 0.15 % maker and 0.25 % taker on cryptos.
+ * A price is the last trade, read on the market data API with the same key:
+ * a share's on the IEX feed, the one a free plan reads live.
+ *
  * A paper account and a live one have keys of their own, each answering on
  * its address only: `paper-api.alpaca.markets`, `api.alpaca.markets`.
  */
-class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, RemoteInterface
+class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.alpaca.markets';
+
+    public const string DATA_URL = 'https://data.alpaca.markets';
 
     /** The activities a page holds at most. */
     private const int FILLS_PAGE = 100;
@@ -128,6 +139,25 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         return $positions;
     }
 
+    public function readFees(MarketKind $kind): BrokerFees
+    {
+        return match ($kind) {
+            MarketKind::Stock => new BrokerFees(0.0, 0.0, 'USD'),
+            MarketKind::Spot => new BrokerFees(0.0015, 0.0025, 'USD'),
+            default => throw new BrokerException(sprintf('Alpaca trades shares and cryptos, not %s markets.', $kind->value)),
+        };
+    }
+
+    public function readPrice(string $symbol): string
+    {
+        // A crypto is a pair, `BTC/USD`; a share a ticker, `SPY`.
+        $trade = str_contains($symbol, '/')
+            ? ($this->get('/v1beta3/crypto/us/latest/trades', ['symbols' => $symbol], self::DATA_URL)['trades'][$symbol] ?? null)
+            : ($this->get('/v2/stocks/'.rawurlencode($symbol).'/trades/latest', ['feed' => 'iex'], self::DATA_URL)['trade'] ?? null);
+
+        return isset($trade['p']) ? self::text($trade['p']) : throw new BrokerException(sprintf('Alpaca has no price for %s.', $symbol));
+    }
+
     public function readFills(
         DateTimeInterface $from,
         ?DateTimeInterface $to = null
@@ -173,13 +203,14 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
      */
     private function get(
         string $path,
-        array $query = []
+        array $query = [],
+        ?string $url = null
     ): array {
         if (! $this->isConfigured()) {
             throw new BrokerException('Alpaca is not configured: a key id and its secret are needed.');
         }
         try {
-            $response = $this->httpClient->request('GET', rtrim($this->url, '/').$path, [
+            $response = $this->httpClient->request('GET', rtrim($url ?? $this->url, '/').$path, [
                 'query' => $query,
                 'headers' => ['APCA-API-KEY-ID' => $this->apiKey, 'APCA-API-SECRET-KEY' => $this->apiSecret],
             ]);

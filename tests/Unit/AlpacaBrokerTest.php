@@ -9,6 +9,7 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Wexample\PhpRemote\Enum\RemoteState;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
@@ -86,6 +87,25 @@ class AlpacaBrokerTest extends TestCase
     public function testWithoutItsKeyItReadsUnconfigured(): void
     {
         $this->assertSame(RemoteState::Unconfigured, (new AlpacaBroker(new MockHttpClient([]), AlpacaBroker::DEFAULT_URL, '', ''))->checkStatus()->state);
+    }
+
+    public function testSharesCostNoCommissionCryptosTheFirstTier(): void
+    {
+        $broker = $this->broker([]);
+
+        $this->assertSame([0.0, 0.0], [$broker->readFees(MarketKind::Stock)->makerRate, $broker->readFees(MarketKind::Stock)->takerRate]);
+        $this->assertSame([0.0015, 0.0025], [$broker->readFees(MarketKind::Spot)->makerRate, $broker->readFees(MarketKind::Spot)->takerRate]);
+        $this->expectException(BrokerException::class);
+        $broker->readFees(MarketKind::Perpetual);
+    }
+
+    public function testAPriceIsTheLastTradeOnTheMarketDataApiAShareOrACrypto(): void
+    {
+        $this->assertSame('728.21', $this->broker([['symbol' => 'SPY', 'trade' => ['p' => 728.21]]])->readPrice('SPY'));
+        $this->assertSame('https://data.alpaca.markets/v2/stocks/SPY/trades/latest?feed=iex', end($this->requests)['url']);
+
+        $this->assertSame('46083', $this->broker([['trades' => ['BTC/USD' => ['p' => 46083]]]])->readPrice('BTC/USD'));
+        $this->assertStringStartsWith('https://data.alpaca.markets/v1beta3/crypto/us/latest/trades', end($this->requests)['url']);
     }
 
     /**
