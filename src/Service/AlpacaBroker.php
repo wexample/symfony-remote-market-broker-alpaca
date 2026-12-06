@@ -210,6 +210,7 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         if (! $this->isConfigured()) {
             throw new BrokerNotConfiguredException('Alpaca is not configured: a key id and its secret are needed.');
         }
+
         try {
             $response = $this->httpClient->request('GET', rtrim($url ?? $this->url, '/').$path, [
                 'query' => $query,
