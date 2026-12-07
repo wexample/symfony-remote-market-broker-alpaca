@@ -108,6 +108,22 @@ class AlpacaBrokerTest extends TestCase
         $this->assertStringStartsWith('https://data.alpaca.markets/v1beta3/crypto/us/latest/trades', end($this->requests)['url']);
     }
 
+    public function testItsMarketsAreItsTradableAssetsSharesInFractionsFromADollar(): void
+    {
+        $markets = $this->broker([[
+            ['symbol' => 'TLT', 'class' => 'us_equity', 'tradable' => true, 'fractionable' => true, 'marginable' => true],
+            ['symbol' => 'ODD', 'class' => 'us_equity', 'tradable' => true, 'fractionable' => false, 'marginable' => false],
+            ['symbol' => 'NOPE', 'class' => 'us_equity', 'tradable' => false],
+            ['symbol' => 'BTC/USD', 'class' => 'crypto', 'tradable' => true, 'min_order_size' => '0.000021', 'min_trade_increment' => '0.000000001', 'price_increment' => '1'],
+        ]])->readMarkets();
+
+        $this->assertCount(3, $markets);
+        $this->assertSame(['TLT', MarketKind::Stock, '1', null, 4.0], [$markets[0]->baseAsset, $markets[0]->kind, $markets[0]->minNotional, $markets[0]->minQuantity, $markets[0]->maxLeverage]);
+        $this->assertSame([null, '1'], [$markets[1]->minNotional, $markets[1]->minQuantity]);
+        $this->assertSame(['BTC', 'USD', MarketKind::Spot, '0.000021'], [$markets[2]->baseAsset, $markets[2]->quoteAsset, $markets[2]->kind, $markets[2]->minQuantity]);
+    }
+
+
     /**
      * @param list<mixed> $answers each a body to send as JSON, or a MockResponse
      */

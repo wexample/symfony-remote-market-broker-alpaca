@@ -12,6 +12,7 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
+use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
@@ -21,6 +22,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
 
@@ -39,12 +41,20 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  *
  * A paper account and a live one have keys of their own, each answering on
  * its address only: `paper-api.alpaca.markets`, `api.alpaca.markets`.
+ *
+ * Its markets are its assets active and tradable (`/v2/assets`), read with the
+ * same key: shares and funds, bought from `FRACTIONAL_NOTIONAL` where Alpaca
+ * sells them in fractions, a whole one otherwise; cryptos, at their own
+ * smallest order.
  */
-class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, RemoteInterface
+class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.alpaca.markets';
 
     public const string DATA_URL = 'https://data.alpaca.markets';
+
+    /** The smallest order on a share or a fund sold in fractions, in dollars. */
+    private const string FRACTIONAL_NOTIONAL = '1';
 
     /** The activities a page holds at most. */
     private const int FILLS_PAGE = 100;
@@ -138,6 +148,38 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         }
 
         return $positions;
+    }
+
+    public function readMarkets(): array
+    {
+        $markets = [];
+        foreach ($this->get('/v2/assets', ['status' => 'active']) as $asset) {
+            if (! ($asset['tradable'] ?? false)) {
+                continue;
+            }
+            if ('crypto' === ($asset['class'] ?? '')) {
+                [$base, $quote] = array_pad(explode('/', (string) $asset['symbol']), 2, 'USD');
+                $markets[] = new ListedMarket(
+                    $asset['symbol'], $base, $quote, MarketKind::Spot, null,
+                    isset($asset['min_order_size']) ? self::text($asset['min_order_size']) : null,
+                    isset($asset['min_trade_increment']) ? self::text($asset['min_trade_increment']) : null,
+                    isset($asset['price_increment']) ? self::text($asset['price_increment']) : null,
+                    data: $asset,
+                );
+                continue;
+            }
+            $fractionable = (bool) ($asset['fractionable'] ?? false);
+            $markets[] = new ListedMarket(
+                $asset['symbol'], $asset['symbol'], 'USD', MarketKind::Stock,
+                $fractionable ? self::FRACTIONAL_NOTIONAL : null,
+                $fractionable ? null : '1',
+                $fractionable ? null : '1',
+                maxLeverage: ($asset['marginable'] ?? false) ? 4.0 : null,
+                data: $asset,
+            );
+        }
+
+        return $markets;
     }
 
     public function readFees(MarketKind $kind): BrokerFees
