@@ -1,6 +1,6 @@
 # symfony-remote-market-broker-alpaca
 
-Version: 2.0.0
+Version: 3.0.0
 
 Alpaca for symfony-remote-market-broker: an account's worth now and over time, its positions and its fills, read with its key
 
