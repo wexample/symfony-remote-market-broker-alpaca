@@ -160,17 +160,25 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
             if ('crypto' === ($asset['class'] ?? '')) {
                 [$base, $quote] = array_pad(explode('/', (string) $asset['symbol']), 2, 'USD');
                 $markets[] = new ListedMarket(
-                    $asset['symbol'], $base, $quote, MarketKind::Spot, null,
+                    $asset['symbol'],
+                    $base,
+                    $quote,
+                    MarketKind::Spot,
+                    null,
                     isset($asset['min_order_size']) ? self::text($asset['min_order_size']) : null,
                     isset($asset['min_trade_increment']) ? self::text($asset['min_trade_increment']) : null,
                     isset($asset['price_increment']) ? self::text($asset['price_increment']) : null,
                     data: $asset,
                 );
+
                 continue;
             }
             $fractionable = (bool) ($asset['fractionable'] ?? false);
             $markets[] = new ListedMarket(
-                $asset['symbol'], $asset['symbol'], 'USD', MarketKind::Stock,
+                $asset['symbol'],
+                $asset['symbol'],
+                'USD',
+                MarketKind::Stock,
                 $fractionable ? self::FRACTIONAL_NOTIONAL : null,
                 $fractionable ? null : '1',
                 $fractionable ? null : '1',
