@@ -8,9 +8,11 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Wexample\PhpRemote\Enum\RemoteState;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
 
@@ -68,6 +70,49 @@ class AlpacaBrokerTest extends TestCase
         $this->assertCount(101, $fills);
         $this->assertSame([FillSide::Sell, '0', 'USD'], [end($fills)->side, end($fills)->fee, end($fills)->feeCurrencyCode]);
         $this->assertStringContainsString('page_token=a100', $this->requests[1]['url']);
+    }
+
+    public function testTransfersAreTheMoneyAcrossTheAccountsEdgeWithdrawalsOut(): void
+    {
+        $transfers = [...$this->broker([[
+            ['id' => 'd1', 'activity_type' => 'CSD', 'net_amount' => '5000', 'status' => 'executed', 'created_at' => '2025-12-02T10:00:00Z', 'date' => '2025-12-02'],
+            ['id' => 'w1', 'activity_type' => 'CSW', 'net_amount' => '-1200.5', 'status' => 'executed', 'created_at' => '2025-12-03T10:00:00Z', 'date' => '2025-12-03'],
+            ['id' => 'j1', 'activity_type' => 'JNLC', 'net_amount' => -300, 'date' => '2025-12-04'],
+            ['id' => 'w2', 'activity_type' => 'CSW', 'net_amount' => '-80', 'status' => 'canceled', 'date' => '2025-12-05'],
+            ['id' => 's1', 'activity_type' => 'JNLS', 'net_amount' => '0', 'symbol' => 'SPY', 'qty' => '2', 'date' => '2025-12-06'],
+        ]])->readTransfers(new DateTimeImmutable('2025-12-01'), new DateTimeImmutable('2025-12-31'))];
+
+        $this->assertSame([
+            ['d1', TransferDirection::In, '5000', 'USD', '2025-12-02 10:00'],
+            ['w1', TransferDirection::Out, '1200.5', 'USD', '2025-12-03 10:00'],
+            ['j1', TransferDirection::Out, '300', 'USD', '2025-12-04 00:00'],
+        ], array_map(
+            static fn (AccountTransfer $transfer): array => [$transfer->externalId, $transfer->direction, $transfer->amount, $transfer->currencyCode, $transfer->occurredAt->format('Y-m-d H:i')],
+            $transfers,
+        ));
+        $url = urldecode($this->requests[0]['url']);
+        $this->assertStringStartsWith('https://paper-api.alpaca.markets/v2/account/activities?', $url);
+        $this->assertStringContainsString('activity_types=CSD,CSW,JNL,JNLC,JNLS,ACATC,ACATS,FOPT', $url);
+        $this->assertStringContainsString('direction=asc', $url);
+        $this->assertStringContainsString('after=2025-12-01T00:00:00Z', $url);
+        $this->assertStringContainsString('until=2025-12-31T00:00:00Z', $url);
+    }
+
+    public function testTransfersAreReadPageAfterPage(): void
+    {
+        $deposit = static fn (int $index): array => [
+            'id' => 't'.$index, 'activity_type' => 'CSD', 'net_amount' => '10', 'status' => 'executed', 'date' => '2025-12-02',
+        ];
+
+        $transfers = [...$this->broker([
+            array_map($deposit, range(1, 100)),
+            [$deposit(101)],
+        ])->readTransfers(new DateTimeImmutable('2025-12-01'))];
+
+        $this->assertCount(101, $transfers);
+        $this->assertSame('t101', end($transfers)->externalId);
+        $this->assertStringNotContainsString('until=', $this->requests[0]['url']);
+        $this->assertStringContainsString('page_token=t100', $this->requests[1]['url']);
     }
 
     public function testABlockedAccountIsDownAPaperOneSaidSo(): void

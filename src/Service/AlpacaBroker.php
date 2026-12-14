@@ -11,11 +11,13 @@ use Wexample\PhpRemote\Interface\RemoteInterface;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
 use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
@@ -25,6 +27,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
 
 /**
  * An Alpaca account, read on its trading API with the account's key.
@@ -33,6 +36,16 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  * in the account's currency; Alpaca keeps it day after day (`portfolio
  * history`). Its fills are its `FILL` activities: Alpaca charges no
  * commission on them, the regulators' fees come as activities of their own.
+ *
+ * Its transfers are the activities that move money across its edge: cash
+ * deposited (`CSD`) or withdrawn (`CSW`), journaled to or from another Alpaca
+ * account (`JNL`, `JNLC`, `JNLS`), moved by ACATS to or from another broker
+ * (`ACATC`, `ACATS`), delivered free of payment (`FOPT`). A deposit is in, a
+ * withdrawal out; any other, in when its `net_amount` is above zero, out
+ * below. Shares moved without an amount said have no worth in dollars to give:
+ * they are left out. Dividends, interest and fees (`DIV`, `INT`, `FEE`,
+ * `CFEE`…) are the account's own income and costs, not transfers; a `canceled`
+ * activity has moved nothing.
  *
  * Its fees are Alpaca's published ones — its API does not say them —: no
  * commission on shares, a first-tier 0.15 % maker and 0.25 % taker on cryptos.
@@ -47,7 +60,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  * sells them in fractions, a whole one otherwise; cryptos, at their own
  * smallest order.
  */
-class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
+class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, TransferReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.alpaca.markets';
 
@@ -57,7 +70,10 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
     private const string FRACTIONAL_NOTIONAL = '1';
 
     /** The activities a page holds at most. */
-    private const int FILLS_PAGE = 100;
+    private const int ACTIVITIES_PAGE = 100;
+
+    /** The activities that move money across the account's edge. */
+    private const array TRANSFER_TYPES = ['CSD', 'CSW', 'JNL', 'JNLC', 'JNLS', 'ACATC', 'ACATS', 'FOPT'];
 
     public function __construct(
         private readonly ?HttpClientInterface $httpClient = null,
@@ -216,7 +232,7 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         $utc = new \DateTimeZone('UTC');
         $query = array_filter([
             'direction' => 'asc',
-            'page_size' => self::FILLS_PAGE,
+            'page_size' => self::ACTIVITIES_PAGE,
             'after' => DateTimeImmutable::createFromInterface($from)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
             'until' => null === $to ? null : DateTimeImmutable::createFromInterface($to)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
         ]);
@@ -240,9 +256,51 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
             }
             // The next page follows the last activity read.
             $query['page_token'] = end($page)['id'] ?? null;
-        } while (self::FILLS_PAGE === count($page));
+        } while (self::ACTIVITIES_PAGE === count($page));
 
         return $fills;
+    }
+
+    public function readTransfers(
+        DateTimeInterface $from,
+        ?DateTimeInterface $to = null
+    ): iterable {
+        $utc = new \DateTimeZone('UTC');
+        $query = array_filter([
+            'activity_types' => implode(',', self::TRANSFER_TYPES),
+            'direction' => 'asc',
+            'page_size' => self::ACTIVITIES_PAGE,
+            'after' => DateTimeImmutable::createFromInterface($from)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+            'until' => null === $to ? null : DateTimeImmutable::createFromInterface($to)->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+        ]);
+        $transfers = [];
+        do {
+            $page = $this->get('/v2/account/activities', $query);
+            foreach ($page as $activity) {
+                $amount = self::text($activity['net_amount'] ?? '0');
+                // A canceled activity has moved nothing; one without an amount, nothing said in dollars.
+                if ('canceled' === ($activity['status'] ?? null) || 1 !== preg_match('/[1-9]/', $amount)) {
+                    continue;
+                }
+                $transfers[] = new AccountTransfer(
+                    $activity['id'],
+                    match (true) {
+                        'CSD' === $activity['activity_type'] => TransferDirection::In,
+                        'CSW' === $activity['activity_type'], str_starts_with($amount, '-') => TransferDirection::Out,
+                        default => TransferDirection::In,
+                    },
+                    ltrim($amount, '-'),
+                    $activity['currency'] ?? 'USD',
+                    // `after` and `until` read the creation; an older answer has its date only.
+                    new DateTimeImmutable($activity['created_at'] ?? $activity['date'], $utc),
+                    data: $activity,
+                );
+            }
+            // The next page follows the last activity read.
+            $query['page_token'] = end($page)['id'] ?? null;
+        } while (self::ACTIVITIES_PAGE === count($page));
+
+        return $transfers;
     }
 
     /**
