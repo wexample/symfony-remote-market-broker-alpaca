@@ -1,7 +1,7 @@
 {
   "name": "wexample/symfony-remote-market-broker-alpaca",
   "description": "Alpaca for symfony-remote-market-broker: an account's worth now and over time, its positions and its fills, read with its key",
-  "version": "4.0.2",
+  "version": "4.0.3",
   "type": "library",
   "license": "MIT",
   "autoload": {
@@ -23,7 +23,7 @@
   "require": {
     "php": ">=8.5",
     "symfony/http-client": ">=7.0",
-    "wexample/symfony-helpers": ">=19.3.0",
+    "wexample/symfony-helpers": ">=20.0.0",
     "wexample/symfony-remote": ">=2.4.0",
     "wexample/symfony-remote-market-broker": ">=2.5.0"
   },
