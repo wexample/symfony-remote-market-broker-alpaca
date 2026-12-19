@@ -110,6 +110,14 @@ class AlpacaBroker extends AbstractHttpBroker implements AccountBalanceReaderInt
         return '' === (string) $this->apiKey || '' === (string) $this->apiSecret ? 'No Alpaca key id or secret.' : null;
     }
 
+    /**
+     * Sent as headers only; named for an answer that would quote them.
+     */
+    protected function getSecrets(): array
+    {
+        return [$this->apiKey, $this->apiSecret];
+    }
+
     protected function getTitle(): string
     {
         return 'Alpaca';
