@@ -6,7 +6,10 @@ use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Enum\RemoteState;
+use Wexample\SymfonyRemote\Tests\Traits\TestCase\RemoteTestCaseTrait;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
@@ -14,10 +17,56 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
 
 class AlpacaBrokerTest extends TestCase
 {
+    use RemoteTestCaseTrait;
+
+    public function testItFollowsTheNormOfTheRemotes(): void
+    {
+        $build = static fn (HttpClientInterface $client): AlpacaBroker => new AlpacaBroker($client, 'https://paper-api.alpaca.markets', 'key', 'secret', new ClientOptions(retries: 3, retryDelay: 30));
+
+        $this->assertRemoteIsNamed($build(new MockHttpClient([])));
+        $this->assertRemoteChecksOnce($build);
+        $this->assertRemoteReadsUnconfigured(static fn (HttpClientInterface $client): AlpacaBroker => new AlpacaBroker($client));
+    }
+
+    public function testARefusalThatMayNotLastIsAskedAgainWhenTheOptionsAllow(): void
+    {
+        $build = static fn (MockHttpClient $client): AlpacaBroker => new AlpacaBroker($client, 'https://paper-api.alpaca.markets', 'key', 'secret', new ClientOptions(retries: 1, retryDelay: 0));
+        $client = new MockHttpClient([new MockResponse('Service unavailable', ['http_code' => 503]), new MockResponse('{"trade": {"p": 189.5}}')]);
+
+        $this->assertSame('189.5', $build($client)->readPrice('AAPL'));
+        $this->assertSame(2, $client->getRequestsCount());
+
+        // A key refused will not be accepted a moment later.
+        $refused = new MockHttpClient([new MockResponse('Forbidden', ['http_code' => 401]), new MockResponse('{}')]);
+
+        try {
+            $build($refused)->readPrice('AAPL');
+            $this->fail('No exception.');
+        } catch (BrokerException $exception) {
+            $this->assertStringContainsString('HTTP 401', $exception->getMessage());
+        }
+
+        $this->assertSame(1, $refused->getRequestsCount());
+    }
+
+    public function testAServerOutOfReachIsABrokerException(): void
+    {
+        $client = new MockHttpClient(new MockResponse('', ['error' => 'Could not resolve host']));
+
+        try {
+            (new AlpacaBroker($client, 'https://paper-api.alpaca.markets', 'key', 'secret', new ClientOptions()))->readBalance();
+            $this->fail('No exception.');
+        } catch (BrokerException $exception) {
+            $this->assertNotInstanceOf(BrokerNotConfiguredException::class, $exception);
+            $this->assertSame('Alpaca is out of reach: Could not resolve host', $exception->getMessage());
+        }
+    }
+
     /** @var list<array{url: string, headers: list<string>}> */
     private array $requests = [];
 

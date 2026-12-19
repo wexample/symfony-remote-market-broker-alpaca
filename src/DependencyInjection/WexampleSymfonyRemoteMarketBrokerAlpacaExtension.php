@@ -4,6 +4,7 @@ namespace Wexample\SymfonyRemoteMarketBrokerAlpaca\DependencyInjection;
 
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Wexample\SymfonyHelpers\DependencyInjection\AbstractWexampleSymfonyExtension;
+use Wexample\SymfonyRemote\Helper\ClientOptionsConfigHelper;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
 
 class WexampleSymfonyRemoteMarketBrokerAlpacaExtension extends AbstractWexampleSymfonyExtension
@@ -23,5 +24,8 @@ class WexampleSymfonyRemoteMarketBrokerAlpacaExtension extends AbstractWexampleS
             __DIR__,
             $container
         );
+
+        $container->getDefinition(AlpacaBroker::class)
+            ->setArgument('$options', ClientOptionsConfigHelper::createDefinition($config['options']));
     }
 }

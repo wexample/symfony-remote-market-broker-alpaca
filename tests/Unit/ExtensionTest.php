@@ -3,12 +3,15 @@
 namespace Wexample\SymfonyRemoteMarketBrokerAlpaca\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
-use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Wexample\PhpApi\Common\ClientOptions;
+use Wexample\SymfonyRemote\Tests\Traits\TestCase\RemoteTestCaseTrait;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\DependencyInjection\WexampleSymfonyRemoteMarketBrokerAlpacaExtension;
 use Wexample\SymfonyRemoteMarketBrokerAlpaca\Service\AlpacaBroker;
 
 class ExtensionTest extends TestCase
 {
+    use RemoteTestCaseTrait;
+
     private const array VARIABLES = ['ALPACA_API_URL', 'ALPACA_KEY'];
 
     /** @var array<string, string|false> what the machine holds, given back after the test */
@@ -48,14 +51,16 @@ class ExtensionTest extends TestCase
         $this->assertSame(AlpacaBroker::DEFAULT_URL, $this->read($this->built(), 'url'));
     }
 
+    public function testItsOptionsAreTheBundles(): void
+    {
+        $broker = $this->buildRemoteService(new WexampleSymfonyRemoteMarketBrokerAlpacaExtension(), AlpacaBroker::class, ['options' => ['timeout' => 20]]);
+
+        $this->assertEquals(new ClientOptions(timeout: 20), $this->read($broker, 'options'));
+    }
+
     private function built(): AlpacaBroker
     {
-        $container = new ContainerBuilder();
-        (new WexampleSymfonyRemoteMarketBrokerAlpacaExtension())->load([], $container);
-        $container->getDefinition(AlpacaBroker::class)->setPublic(true);
-        $container->compile(true);
-
-        return $container->get(AlpacaBroker::class);
+        return $this->buildRemoteService(new WexampleSymfonyRemoteMarketBrokerAlpacaExtension(), AlpacaBroker::class);
     }
 
     private function read(object $broker, string $property): mixed

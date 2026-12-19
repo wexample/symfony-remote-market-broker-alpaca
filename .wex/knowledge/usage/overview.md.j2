@@ -9,7 +9,9 @@ wexample_symfony_remote_market_broker_alpaca:
 
 Without configuration, every value comes from the environment: `url` from `ALPACA_API_URL` too, else its default.
 
-The key defaults to the `ALPACA_KEY` and `ALPACA_SECRET` environment variables. Missing, the broker's status reads Unconfigured and every reading throws `BrokerException`.
+The key defaults to the `ALPACA_KEY` and `ALPACA_SECRET` environment variables. Missing, the broker's status reads Unconfigured and every reading throws `BrokerNotConfiguredException`, a `BrokerException`.
+
+`options` takes php-api's `ClientOptions`, as every remote of symfony-remote does (`timeout`, in seconds). A signed request is signed once: keep `retries` at zero, or its delay short.
 
 A paper account and a live one have keys of their own, each answering on its address only: a paper key gets `401` on `api.alpaca.markets`.
 

@@ -4,10 +4,11 @@ namespace Wexample\SymfonyRemoteMarketBrokerAlpaca\Service;
 
 use DateTimeImmutable;
 use DateTimeInterface;
-use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Class\RemoteStatus;
-use Wexample\PhpRemote\Interface\RemoteInterface;
+use Wexample\SymfonyRemoteMarketBroker\Class\AbstractHttpBroker;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
@@ -60,8 +61,12 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  * sells them in fractions, a whole one otherwise; cryptos, at their own
  * smallest order.
  */
-class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, TransferReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
+class AlpacaBroker extends AbstractHttpBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, TransferReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface
 {
+    public const string NAME = 'alpaca';
+
+    public const string KEY = 'market_broker_alpaca';
+
     public const string DEFAULT_URL = 'https://api.alpaca.markets';
 
     public const string DATA_URL = 'https://data.alpaca.markets';
@@ -76,21 +81,23 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
     private const array TRANSFER_TYPES = ['CSD', 'CSW', 'JNL', 'JNLC', 'JNLS', 'ACATC', 'ACATS', 'FOPT'];
 
     public function __construct(
-        private readonly ?HttpClientInterface $httpClient = null,
+        HttpClientInterface $httpClient,
         private readonly string $url = self::DEFAULT_URL,
         private readonly ?string $apiKey = null,
         private readonly ?string $apiSecret = null,
+        ClientOptions $options = new ClientOptions(),
     ) {
+        parent::__construct($httpClient, $options);
     }
 
     public function getName(): string
     {
-        return 'alpaca';
+        return self::NAME;
     }
 
     public function getKey(): string
     {
-        return 'market_broker_alpaca';
+        return self::KEY;
     }
 
     public function getLabel(): string
@@ -98,11 +105,18 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
         return 'Alpaca account';
     }
 
-    public function checkStatus(): RemoteStatus
+    protected function getUnconfiguredReason(): ?string
     {
-        if (! $this->isConfigured()) {
-            return RemoteStatus::unconfigured('No Alpaca key id or secret.');
-        }
+        return '' === (string) $this->apiKey || '' === (string) $this->apiSecret ? 'No Alpaca key id or secret.' : null;
+    }
+
+    protected function getTitle(): string
+    {
+        return 'Alpaca';
+    }
+
+    protected function probe(): RemoteStatus
+    {
         $account = $this->get('/v2/account');
 
         return match (true) {
@@ -319,24 +333,10 @@ class AlpacaBroker implements AccountBalanceReaderInterface, BalanceHistoryReade
             throw new BrokerNotConfiguredException('Alpaca is not configured: a key id and its secret are needed.');
         }
 
-        try {
-            $response = $this->httpClient->request('GET', rtrim($url ?? $this->url, '/').$path, [
-                'query' => $query,
-                'headers' => ['APCA-API-KEY-ID' => $this->apiKey, 'APCA-API-SECRET-KEY' => $this->apiSecret],
-            ]);
-            if (200 !== $response->getStatusCode()) {
-                throw new BrokerException(sprintf('Alpaca refused %s: HTTP %d %s', $path, $response->getStatusCode(), $response->getContent(false)));
-            }
-
-            return $response->toArray();
-        } catch (ExceptionInterface $exception) {
-            throw new BrokerException('Alpaca is out of reach: '.$exception->getMessage(), 0, $exception);
-        }
-    }
-
-    private function isConfigured(): bool
-    {
-        return null !== $this->httpClient && '' !== (string) $this->apiKey && '' !== (string) $this->apiSecret;
+        return $this->request('GET', rtrim($url ?? $this->url, '/').$path, [
+            'query' => $query,
+            'headers' => ['APCA-API-KEY-ID' => $this->apiKey, 'APCA-API-SECRET-KEY' => $this->apiSecret],
+        ], fn (ResponseInterface $response): array => $this->readAnswer($response, $path));
     }
 
     /** A number Alpaca sends in JSON, as decimal text: without the exponent a float may be printed with. */
